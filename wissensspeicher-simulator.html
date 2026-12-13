@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wissensspeicher-Simulator</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--line:#d9dde4;--text:#1b1f27;--muted:#555e6e;--accent:#2f5bd3;
+--ok:#1d7a3e;--wait:#8a5a00;--bad:#b42318;--soft:#eef2fc;--r:10px}
+@media (prefers-color-scheme:dark){:root{--bg:#12141a;--card:#1b1e27;--line:#323747;--text:#e8ebf2;
+--muted:#a3abbd;--accent:#8fa8ff;--ok:#5fd38a;--wait:#f2c14e;--bad:#ff8a80;--soft:#232a3d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:1rem}
+h1{font-size:1.35rem;margin:.2rem 0 .4rem}h2{font-size:1.05rem;margin:0 0 .5rem}
+p{margin:.3rem 0}.muted{color:var(--muted)}
+.grid{display:grid;gap:1rem;grid-template-columns:1fr}
+@media(min-width:760px){.grid{grid-template-columns:3fr 2fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:.9rem;min-width:0}
+.unit{border:1px solid var(--line);border-radius:var(--r);padding:.7rem;margin-top:.6rem}
+.unit .unit{background:var(--soft)}
+.meta{display:flex;flex-wrap:wrap;gap:.3rem .9rem;font-size:.9rem;color:var(--muted)}
+.meta b{color:var(--text)}
+.seg{border-left:4px solid var(--ok);padding:.35rem .6rem;margin:.5rem 0;overflow-wrap:anywhere}
+.seg.wait{border-color:var(--wait)}.seg.bad{border-color:var(--bad)}.seg.gone{opacity:.6}
+.seg.gone .t{text-decoration:line-through}
+.badge{font-size:.85rem;font-weight:600}
+.ok{color:var(--ok)}.wait{color:var(--wait)}.bad{color:var(--bad)}
+.seg.wait,.seg.bad{color:var(--text)}
+.src{font-size:.88rem;color:var(--muted)}
+.actions{display:grid;gap:.5rem;grid-template-columns:1fr;margin:.6rem 0}
+@media(min-width:560px){.actions{grid-template-columns:1fr 1fr}}
+button{font:inherit;min-height:44px;padding:.5rem .8rem;border-radius:8px;border:1px solid var(--line);
+background:var(--card);color:var(--text);text-align:left;cursor:pointer}
+button small{display:block;color:var(--muted);font-size:.85rem}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent);text-align:center;width:100%;font-weight:600}
+@media(prefers-color-scheme:dark){button.primary{color:#10131c}}
+.explain{background:var(--soft);border-radius:var(--r);padding:.7rem .9rem;margin:.6rem 0}
+.note{font-style:italic;border-left:4px solid var(--line);padding-left:.6rem}
+ul{padding-left:1.2rem;margin:.4rem 0}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.85rem}
+details{margin-top:.8rem}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+.log{max-height:16rem;overflow:auto;font-size:.88rem}
+select{font:inherit;font-size:1rem;min-height:44px;padding:.3rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+#error{color:var(--bad);border:2px solid var(--bad);border-radius:8px;padding:.5rem;display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Wissensspeicher-Simulator</h1>
+<p><b>Das Problem:</b> Eine Zusammenfassung ist schnell gelesen, weiß aber nicht, worauf sie beruht und ob das noch stimmt.
+Alles aufheben bewahrt die Herkunft, aber die Kernaussage geht unter.</p>
+<p class="muted">Hier liegt jede Information als <b>Einheit</b>: eine Kurzfassung aus einzelnen Aussagen, jede mit ihren Quellen (samt Kopie), und ein Protokoll aller Änderungen.
+Spiel die Ereignisse unten durch und vergleiche mit einer normalen Notiz.</p>
+<p id="error" role="alert"></p>
+
+<div class="grid">
+  <section class="card">
+    <h2>Einheitenspeicher (Entwurf v0)</h2>
+    <div id="units"></div>
+  </section>
+  <section class="card">
+    <h2>Normale Notiz</h2>
+    <p class="note">„E-Auto lohnt sich fürs Pendeln: Strom kostet rund 30 ct/kWh, 350 km Reichweite reichen locker, 3.000 € Förderung.“</p>
+    <p class="muted">Geschrieben am Anfang. Ändert sich von selbst nie.</p>
+    <div id="classic"></div>
+  </section>
+</div>
+
+<section class="card" style="margin-top:1rem">
+  <h2>1. Etwas passiert in der Welt</h2>
+  <div class="actions" id="actions"></div>
+  <div class="explain" id="explain" aria-live="polite">Wähle ein Ereignis.</div>
+  <h2>2. Jemand will entscheiden</h2>
+  <button class="primary" id="read">Lesen, um zu entscheiden</button>
+  <p class="muted">Neu zusammengefasst wird erst beim Lesen, nur was sich bewegt hat.</p>
+  <button id="reset" style="margin-top:.4rem;width:100%;text-align:center">Von vorn</button>
+
+  <details>
+    <summary>Protokoll (die einzige Wahrheit)</summary>
+    <div class="log"><ol id="log"></ol></div>
+  </details>
+  <details>
+    <summary>Einstellung</summary>
+    <label>Festschreiben ab
+      <select id="threshold"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+      offenen Änderungen</label>
+  </details>
+  <details>
+    <summary>Begriffe: einfach ↔ Spezifikation</summary>
+    <ul>
+      <li>Kurzfassung = <code>Kern</code>, Aussage = <code>Segment</code></li>
+      <li>Quellen mit Kopie = <code>Mantel</code> / <code>Beleg</code></li>
+      <li>Stand-Nummer = <code>Zitat unit_id@kern_hash</code></li>
+      <li>Offene Änderungen = <code>film_offen</code>, Festschreiben = <code>Backen</code></li>
+      <li>Neufassung beim Lesen = <code>Destillation</code>, Weitermelden nach oben = <code>Kaskade</code></li>
+      <li>Vertrauen = <code>konfidenz</code></li>
+    </ul>
+  </details>
+  <details>
+    <summary>Was v0 noch nicht kann</summary>
+    <ul>
+      <li>Ob nur umformuliert oder inhaltlich geändert wurde, sagt der Schreiber an. Das System erkennt es nicht selbst.</li>
+      <li>Zurückziehen und Widerspruch schreiben die ganze Einheit fest, nicht nur die eine Aussage.</li>
+      <li>Ein alter Stand ist nur über das Protokoll wiederherstellbar, nicht direkt abrufbar.</li>
+      <li>Änderungen laufen nur eine Ebene nach oben.</li>
+    </ul>
+  </details>
+</section>
+</main>
+
+<script>
+// Simulation of the v0 unit store: units with segments, declared event types,
+// marking on write, distillation on read, bake at a drift threshold.
+const SCENARIOS = [
+  { id: 'rephrase', title: 'Satz schöner formulieren', hint: 'Gleiche Aussage, andere Worte',
+    unit: 'auto', seg: 'reich', typ: 'rephrase',
+    text: '350 km Reichweite decken 2 × 60 km Pendeln locker ab.',
+    explain: 'Nur die Wortwahl ist neu. Nichts wird als veraltet markiert, die Stand-Nummer bleibt, niemand wird gestört.',
+    classic: null },
+  { id: 'ingest', title: 'Neuer Testbericht dazu', hint: 'Winter-Test zur Reichweite',
+    unit: 'auto', seg: 'reich', typ: 'ingest', source: 'Winter-Test (Kopie)',
+    next: 'Reichweite reicht, im Winter wird es mit ca. 250 km knapper.',
+    explain: 'Die Aussage zur Reichweite wird markiert. Neu gefasst wird sie erst, wenn jemand liest. Die Einheit zählt eine offene Änderung.',
+    classic: 'Weiß nichts vom Winter-Test.' },
+  { id: 'revise', title: 'Stromtarif steigt', hint: 'Ändert die Einheit „Stromkosten“',
+    unit: 'strom', seg: 'preis', typ: 'revise',
+    next: 'Strom kostet rund 40 ct/kWh (vorher 30).',
+    parentNext: 'Fahren kostet weiter weniger als mit Benziner, der Vorsprung schrumpft.',
+    explain: 'Die Einheit „Stromkosten“ ändert sich. Sie meldet das eine Ebene hoch: In „E-Auto“ wird nur die Aussage markiert, die auf den Stromkosten beruht. Reichweite und Förderung bleiben unberührt.',
+    classic: 'Nennt weiter 30 ct/kWh.' },
+  { id: 'rot', title: 'Förderseite offline', hint: 'Link ist tot',
+    unit: 'auto', seg: 'foerd', typ: 'rot', deadSource: 'Förderseite',
+    next: 'Förderung senkt den Kaufpreis um 3.000 € (Quelle offline, gespeicherte Kopie geprüft).',
+    explain: 'Die Quelle ist weg, aber die Kopie vom Zeitpunkt der Aufnahme liegt im Speicher. Prüfbar bleibt die Aussage trotzdem.',
+    classic: 'Verweist auf einen toten Link, Inhalt nicht mehr prüfbar.' },
+  { id: 'contradict', title: 'Test widerlegt Reichweite', hint: 'Bestätigter Widerspruch',
+    unit: 'auto', seg: 'reich', typ: 'contradict',
+    explain: 'Ein Widerspruch wartet nicht aufs Lesen: Die Aussage wird sofort als umstritten festgeschrieben, das Vertrauen sinkt hier und in allen Einheiten darüber.',
+    classic: 'Sagt weiter „reicht locker“, ohne Warnung.' },
+  { id: 'retract', title: 'Förderung gestrichen', hint: 'Aussage zurückziehen',
+    unit: 'auto', seg: 'foerd', typ: 'retract',
+    explain: 'Die Aussage verschwindet sofort aus der Kurzfassung und wird festgeschrieben, nicht erst beim nächsten Lesen. Im Protokoll bleibt sie nachvollziehbar.',
+    classic: 'Rechnet weiter mit 3.000 € Förderung.' },
+];
+
+const $ = id => document.getElementById(id);
+let state;
+
+function initialState() {
+  const units = {
+    auto: { name: 'E-Auto fürs Pendeln', parent: null, conf: 1, bakeSeq: 0, segs: [
+      { id: 'kosten', text: 'Fahren kostet weniger als mit Benziner.', claim: 1, src: ['Einheit „Stromkosten“'], child: 'strom' },
+      { id: 'reich', text: '350 km Reichweite reichen für 2 × 60 km Pendeln.', claim: 1, src: ['Testbericht (Kopie)'] },
+      { id: 'foerd', text: 'Förderung senkt den Kaufpreis um 3.000 €.', claim: 1, src: ['Förderseite'] },
+    ] },
+    strom: { name: 'Stromkosten', parent: 'auto', conf: 1, bakeSeq: 0, segs: [
+      { id: 'preis', text: 'Strom kostet rund 30 ct/kWh.', claim: 1, src: ['Tarifblatt (Kopie)'] },
+    ] },
+  };
+  for (const u of Object.values(units)) {
+    for (const s of u.segs) Object.assign(s, { marked: false, next: null, state: 'ok', dead: [] });
+  }
+  const s = { units, log: [], used: new Set(), classic: [], seq: 0 };
+  for (const [id, u] of Object.entries(units)) u.hash = kernHash(id, u);
+  s.quote = 'auto@' + units.auto.hash;
+  return s;
+}
+
+// FNV-1a over the claims, not the wording: rephrasing keeps the hash.
+function kernHash(id, u) {
+  let h = 0x811c9dc5;
+  const key = id + u.segs.map(s => s.id + s.claim + s.state).join('|');
+  for (const c of key) { h ^= c.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0').slice(0, 4);
+}
+
+const FILM = ['ingest', 'revise', 'retract', 'contradict', 'rot'];
+const openCount = id => state.log.filter(e => e.unit === id && e.seq > state.units[id].bakeSeq && FILM.includes(e.typ)).length;
+const seg = (u, id) => u.segs.find(s => s.id === id);
+
+function log(unit, typ, text, by = 'Mensch') {
+  state.seq += 1;
+  state.log.push({ seq: state.seq, unit, typ, text, by });
+}
+
+function bake(id) {
+  const u = state.units[id];
+  log(id, 'bake', 'Festgeschrieben, neue Stand-Nummer', 'System');
+  u.bakeSeq = state.seq;
+  u.hash = kernHash(id, u);
+}
+
+// One level up only (v0); stops at a segment that is already marked.
+function cascade(childId) {
+  const parentId = state.units[childId].parent;
+  if (!parentId) return null;
+  const s = state.units[parentId].segs.find(x => x.child === childId);
+  if (!s || s.marked) return null;
+  s.marked = true;
+  log(parentId, 'ingest', 'Markiert: „' + state.units[childId].name + '“ hat sich bewegt', 'System');
+  return s;
+}
+
+function apply(sc) {
+  const u = state.units[sc.unit];
+  const s = seg(u, sc.seg);
+  if (s.state === 'gone') throw new Error('Diese Aussage wurde schon zurückgezogen.');
+  switch (sc.typ) {
+    case 'rephrase':
+      s.text = sc.text; log(sc.unit, 'rephrase', 'Umformuliert'); break;
+    case 'ingest':
+      s.src.push(sc.source); s.marked = true; s.next = sc.next;
+      log(sc.unit, 'ingest', 'Neue Quelle: ' + sc.source); break;
+    case 'revise': {
+      s.marked = true; s.next = sc.next; s.claim += 1;
+      log(sc.unit, 'revise', 'Aussage geändert');
+      const p = cascade(sc.unit);
+      if (p) p.next = sc.parentNext;
+      break; }
+    case 'rot':
+      s.dead.push(sc.deadSource); s.marked = true; s.next = sc.next;
+      log(sc.unit, 'rot', 'Quelle nicht erreichbar: ' + sc.deadSource); break;
+    case 'contradict': {
+      s.state = 'bad'; s.marked = false; s.claim += 1;
+      log(sc.unit, 'contradict', 'Widerspruch bestätigt');
+      for (let id = sc.unit; id; id = state.units[id].parent) state.units[id].conf *= 0.6;
+      bake(sc.unit); break; }
+    case 'retract':
+      s.state = 'gone'; s.marked = false;
+      log(sc.unit, 'retract', 'Aussage zurückgezogen'); bake(sc.unit); break;
+  }
+  if (sc.classic) state.classic.push(sc.classic);
+}
+
+// Read for a decision: distill marked segments, bake when drift reaches the threshold.
+function read() {
+  const threshold = Number($('threshold').value);
+  const done = [];
+  for (const id of ['strom', 'auto']) {
+    const u = state.units[id];
+    for (const s of u.segs.filter(x => x.marked)) {
+      if (s.next) s.text = s.next;
+      s.marked = false; s.next = null; s.claim += 1;
+      log(id, 'distill', 'Neu gefasst: „' + s.text + '“', 'System');
+      done.push(s.text);
+    }
+    if (openCount(id) >= threshold) bake(id);
+  }
+  return done;
+}
+
+function esc(t) { return String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function segHtml(s) {
+  let cls = '', badge = '<span class="badge ok">✓ aktuell</span>';
+  if (s.state === 'gone') { cls = 'gone bad'; badge = '<span class="badge bad">✗ zurückgezogen</span>'; }
+  else if (s.state === 'bad') { cls = 'bad'; badge = '<span class="badge bad">⚡ umstritten</span>'; }
+  else if (s.marked) { cls = 'wait'; badge = '<span class="badge wait">⏳ wird beim Lesen neu gefasst</span>'; }
+  const src = s.src.map(x => s.dead.includes(x) ? esc(x) + ' ⚠ offline, Kopie da' : esc(x)).join(' · ');
+  return `<div class="seg ${cls}" data-seg="${s.id}"><div class="t">${esc(s.text)}</div>${badge}<div class="src">Quellen: ${src}</div></div>`;
+}
+
+function unitHtml(id, inner = '') {
+  const u = state.units[id];
+  const open = openCount(id);
+  return `<div class="unit" data-unit="${id}"><b>${esc(u.name)}</b>
+    <div class="meta"><span>Stand <b data-hash>${id}@${u.hash}</b></span>
+    <span>Offene Änderungen <b data-open>${open}</b></span>
+    <span>Vertrauen <b data-conf>${Math.round(u.conf * 100)} %</b></span></div>
+    ${u.segs.map(segHtml).join('')}${inner}</div>`;
+}
+
+function render() {
+  $('units').innerHTML = unitHtml('auto', '<p class="src" style="margin-top:.6rem">Beruht auf dieser Einheit:</p>' + unitHtml('strom'));
+  const q = state.quote, cur = 'auto@' + state.units.auto.hash;
+  $('units').insertAdjacentHTML('beforeend', `<p class="src" id="quote">Gemerkter Verweis aus einem Dokument: <b>${q}</b> — ` +
+    (q === cur ? `gilt weiter, seither ${openCount('auto')} offene Änderung(en).` : `inzwischen festgeschrieben als <b>${cur}</b>. Der alte Stand lässt sich aus dem Protokoll wiederherstellen.`) + '</p>');
+  $('classic').innerHTML = state.classic.length
+    ? '<p class="badge bad">✗ Veraltet, ohne es zu merken:</p><ul>' + state.classic.map(c => '<li>' + esc(c) + '</li>').join('') + '</ul>'
+    : '<p class="badge ok">✓ Stimmt noch (bisher ist nichts passiert)</p>';
+  $('actions').innerHTML = SCENARIOS.map(sc =>
+    `<button data-sc="${sc.id}" ${state.used.has(sc.id) ? 'disabled' : ''}>${esc(sc.title)}<small>${esc(sc.hint)}</small></button>`).join('');
+  $('log').innerHTML = state.log.map(e =>
+    `<li>${esc(state.units[e.unit].name)}: ${esc(e.text)} <code>${e.typ}</code> <span class="muted">(${e.by})</span></li>`).join('') || '<li class="muted">Noch leer.</li>';
+}
+
+function showError(msg) { const el = $('error'); el.textContent = msg; el.style.display = msg ? 'block' : 'none'; }
+
+$('actions').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-sc]');
+  if (!b) return;
+  const sc = SCENARIOS.find(x => x.id === b.dataset.sc);
+  try {
+    showError('');
+    apply(sc);
+    state.used.add(sc.id);
+    $('explain').innerHTML = '<b>' + esc(sc.title) + ':</b> ' + esc(sc.explain) +
+      '<br><b>Normale Notiz:</b> ' + esc(sc.classic || 'Auch hier ändert sich nichts.');
+    render();
+  } catch (e) { showError(e.message); }
+});
+
+$('read').addEventListener('click', () => {
+  showError('');
+  const done = read();
+  $('explain').innerHTML = done.length
+    ? '<b>Gelesen:</b> ' + done.length + ' markierte Aussage(n) neu gefasst, alles andere blieb, wie es war. Wer liest, bekommt nie eine veraltete Aussage — und sieht an „offene Änderungen“, wie viel sich seit dem letzten Festschreiben bewegt hat.'
+    : '<b>Gelesen:</b> Nichts war markiert, also gab es nichts neu zu fassen. Die Kurzfassung kommt sofort.';
+  render();
+});
+
+$('reset').addEventListener('click', () => {
+  state = initialState(); showError('');
+  $('explain').textContent = 'Wähle ein Ereignis.';
+  render();
+});
+
+state = initialState();
+render();
+</script>
+</body>
+</html>
