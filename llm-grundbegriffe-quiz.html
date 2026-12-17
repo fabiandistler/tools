@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM-Grundbegriffe üben</title>
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --dim: #5a5a55;
+  --border: #d6d6d0; --accent: #3c3489; --accent-bg: #eeedfe;
+  --ok: #27500a; --ok-bg: #eaf3de; --err: #a32d2d; --err-bg: #fcebeb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1b1b1a; --surface: #262624; --text: #f0f0ec; --dim: #b8b8b0;
+    --border: #44443f; --accent: #cecbf6; --accent-bg: #3c3489;
+    --ok: #c0dd97; --ok-bg: #27500a; --err: #f7c1c1; --err-bg: #791f1f;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 1rem/1.6 system-ui, sans-serif; padding: 1rem; }
+main { max-width: 680px; margin: 0 auto; }
+h1 { font-size: 1.4rem; font-weight: 600; margin: 0 0 .25rem; }
+.lead, .meta { color: var(--dim); }
+.meta { font-size: .9rem; display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.card { background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+.topic { font-size: .85rem; color: var(--accent); font-weight: 600; }
+.q { font-size: 1.05rem; margin: .5rem 0 1rem; overflow-wrap: anywhere; }
+.q code { background: var(--bg); padding: .1rem .3rem; border-radius: 4px; }
+.opts { display: flex; flex-direction: column; gap: .5rem; }
+button { font: inherit; min-height: 44px; padding: .6rem 1rem; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  cursor: pointer; text-align: left; }
+button.right { background: var(--ok-bg); color: var(--ok); border: 2px solid var(--ok); }
+button.wrong { background: var(--err-bg); color: var(--err); border: 2px solid var(--err); }
+button.primary { width: 100%; margin-top: 1rem; text-align: center;
+  border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+.feedback { margin-top: 1rem; padding: .75rem; border-radius: 8px; background: var(--bg); }
+</style>
+</head>
+<body>
+<main>
+<h1>LLM-Grundbegriffe üben</h1>
+<p class="lead">Szenarien zuordnen: Encoder oder Decoder, Zero- oder Few-shot, Pretraining oder Fine-Tuning. Falsch beantwortete Fragen kommen am Ende noch einmal.</p>
+<div class="meta"><span id="progress"></span><span id="score"></span></div>
+<div class="card" id="card"></div>
+</main>
+
+<script>
+// Each item: topic, question, options, index of the correct option, explanation.
+const ITEMS = [
+  { t: 'Architektur', q: 'Ein Modell soll Support-Tickets in fünf Kategorien einsortieren und dafür jeden Satz in beide Richtungen lesen.',
+    o: ['Encoder (BERT-Art)', 'Decoder (GPT-Art)'], a: 0,
+    e: 'Encoder sehen den ganzen Text auf einmal, links und rechts vom Wort. Das passt zu Klassifikation.' },
+  { t: 'Architektur', q: 'Ein Assistent soll auf eine Frage einen freien Antworttext schreiben.',
+    o: ['Encoder (BERT-Art)', 'Decoder (GPT-Art)'], a: 1,
+    e: 'Decoder erzeugen Text von links nach rechts, ein Token nach dem anderen.' },
+  { t: 'Architektur', q: 'Für eine RAG-Pipeline brauchst du ein Modell, das Dokumente in Vektoren für die Suche übersetzt.',
+    o: ['Meist ein Encoder', 'Meist ein Decoder'], a: 0,
+    e: 'Embedding-Modelle und Reranker stammen meist aus der Encoder-Familie: Sie verdichten Text, statt ihn zu erzeugen.' },
+  { t: 'Prompting', q: 'Prompt: <code>Übersetze ins Englische: Fenster =&gt;</code>',
+    o: ['Textvervollständigung', 'Zero-shot', 'Few-shot'], a: 1,
+    e: 'Die Aufgabe wird nur beschrieben, ohne ein einziges Beispiel: zero-shot.' },
+  { t: 'Prompting', q: 'Prompt: <code>Hund =&gt; dog, Baum =&gt; tree, Fenster =&gt;</code>',
+    o: ['Textvervollständigung', 'Zero-shot', 'Few-shot'], a: 2,
+    e: 'Zwei Beispiele im Prompt zeigen das Muster: few-shot. Gewichte ändern sich dabei nicht.' },
+  { t: 'Prompting', q: 'Prompt: <code>Es war einmal ein</code>',
+    o: ['Textvervollständigung', 'Zero-shot', 'Few-shot'], a: 0,
+    e: 'Keine Aufgabe, nur ein Textanfang: Das Modell setzt fort, wofür es im Pretraining trainiert wurde.' },
+  { t: 'Training', q: 'Milliarden Webseiten und Bücher, ohne jede Annotation.',
+    o: ['Pretraining', 'Instruction-Fine-Tuning', 'Classification-Fine-Tuning'], a: 0,
+    e: 'Rohtext ohne Labels ist das Futter fürs Pretraining. Daraus entsteht das Foundation Model.' },
+  { t: 'Training', q: 'Einige tausend Paare aus Anweisung („Fasse zusammen: …“) und guter Antwort.',
+    o: ['Pretraining', 'Instruction-Fine-Tuning', 'Classification-Fine-Tuning'], a: 1,
+    e: 'Anweisung plus erwünschte Antwort bringt dem Basismodell bei, Aufträge zu befolgen.' },
+  { t: 'Training', q: 'E-Mails, jede mit dem Label „Spam“ oder „kein Spam“.',
+    o: ['Pretraining', 'Instruction-Fine-Tuning', 'Classification-Fine-Tuning'], a: 2,
+    e: 'Text plus Klassenlabel: Classification-Fine-Tuning auf eine feste Menge von Klassen.' },
+  { t: 'Training', q: 'Woher kommt beim Pretraining das Label, das das Modell vorhersagen soll?',
+    o: ['Menschen annotieren jeden Satz', 'Das jeweils nächste Token im Text selbst', 'Ein zweites Modell bewertet die Ausgabe'], a: 1,
+    e: 'Self-supervised: Der Text liefert seine Labels selbst. Deshalb skaliert Pretraining auf riesige Datenmengen.' },
+  { t: 'Generierung', q: 'Warum dauert eine lange Antwort spürbar länger als eine kurze?',
+    o: ['Das Modell erzeugt jedes Token in einem eigenen Durchlauf', 'Lange Antworten werden zweimal geprüft', 'Der Tokenizer arbeitet bei langen Texten langsamer'], a: 0,
+    e: 'Autoregressiv: Jede Ausgabe wird Teil der nächsten Eingabe. Darum streamt man Antworten.' },
+  { t: 'Fähigkeiten', q: 'Ein nur auf Next-Token-Prediction trainiertes Modell kann plötzlich übersetzen. Wie heißt das?',
+    o: ['Emergentes Verhalten', 'Overfitting', 'Classification-Fine-Tuning'], a: 0,
+    e: 'Fähigkeiten, die nie explizit trainiert wurden, entstehen aus Größe und Vielfalt der Daten.' },
+  { t: 'Fähigkeiten', q: 'Du bekommst ein reines Foundation Model ohne Fine-Tuning. Was ist am ehesten zu erwarten?',
+    o: ['Es setzt Text fort, folgt Anweisungen aber unzuverlässig', 'Es beantwortet Fragen wie ein Chat-Assistent', 'Es kann nur klassifizieren'], a: 0,
+    e: 'Ohne Instruction-Tuning ist es ein Textvervollständiger. Den Assistenten macht erst das Post-Training.' }
+];
+
+let queue, pos, correct, answered, firstPass;
+
+function start() {
+  queue = shuffle(ITEMS.map((_, i) => i));
+  pos = 0; correct = 0; answered = false; firstPass = queue.length;
+  render();
+}
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+const card = document.getElementById('card');
+
+function render() {
+  document.getElementById('score').textContent = `Richtig: ${correct}`;
+  if (pos >= queue.length) {
+    document.getElementById('progress').textContent = 'Fertig';
+    card.innerHTML = `<p class="q">Alle Fragen sitzen. ${correct} richtige Antworten, davon ${firstPass - (queue.length - firstPass)} beim ersten Versuch von ${firstPass}.</p>` +
+      '<button class="primary" id="again">Noch einmal</button>';
+    document.getElementById('again').addEventListener('click', start);
+    return;
+  }
+  const repeat = pos >= firstPass;
+  document.getElementById('progress').textContent =
+    repeat ? `Wiederholung ${pos - firstPass + 1} / ${queue.length - firstPass}` : `Frage ${pos + 1} / ${firstPass}`;
+  const item = ITEMS[queue[pos]];
+  card.innerHTML = `<div class="topic">${item.t}</div><p class="q">${item.q}</p>` +
+    `<div class="opts">${item.o.map((o, i) => `<button data-i="${i}">${o}</button>`).join('')}</div>` +
+    '<div id="fb"></div>';
+  answered = false;
+  card.querySelectorAll('.opts button').forEach(b => b.addEventListener('click', () => answer(Number(b.dataset.i))));
+}
+
+function answer(choice) {
+  if (answered) return;
+  answered = true;
+  const item = ITEMS[queue[pos]];
+  const ok = choice === item.a;
+  if (ok) correct++; else queue.push(queue[pos]);
+  card.querySelectorAll('.opts button').forEach(b => {
+    const i = Number(b.dataset.i);
+    if (i === item.a) { b.classList.add('right'); b.textContent = '✓ ' + b.textContent; }
+    else if (i === choice) { b.classList.add('wrong'); b.textContent = '✗ ' + b.textContent; }
+    b.disabled = true;
+  });
+  document.getElementById('fb').innerHTML =
+    `<div class="feedback">${ok ? '<strong>Richtig.</strong> ' : '<strong>Nicht ganz.</strong> Kommt am Ende noch einmal. '}${item.e}</div>` +
+    '<button class="primary" id="next">Weiter</button>';
+  document.getElementById('score').textContent = `Richtig: ${correct}`;
+  document.getElementById('next').addEventListener('click', () => { pos++; render(); });
+}
+
+start();
+</script>
+</body>
+</html>

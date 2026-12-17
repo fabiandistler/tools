@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nächstes Token</title>
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --dim: #5a5a55;
+  --border: #d6d6d0; --accent: #3c3489; --accent-bg: #eeedfe;
+  --ok: #27500a; --ok-bg: #eaf3de; --err: #a32d2d; --err-bg: #fcebeb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1b1b1a; --surface: #262624; --text: #f0f0ec; --dim: #b8b8b0;
+    --border: #44443f; --accent: #cecbf6; --accent-bg: #3c3489;
+    --ok: #c0dd97; --ok-bg: #27500a; --err: #f7c1c1; --err-bg: #791f1f;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 1rem/1.6 system-ui, sans-serif; padding: 1rem; }
+main { max-width: 680px; margin: 0 auto; }
+h1 { font-size: 1.4rem; font-weight: 600; margin: 0 0 .25rem; }
+h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+.lead, .hint { color: var(--dim); }
+.hint { font-size: .9rem; }
+section { background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+label { display: block; font-weight: 600; margin: .5rem 0 .25rem; }
+input, select { font: inherit; font-size: 1rem; width: 100%; padding: .6rem;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); }
+input[type=range] { padding: 0; }
+input.invalid { border: 2px solid var(--err); }
+button { font: inherit; min-height: 44px; padding: .5rem 1rem; border-radius: 8px;
+  border: 1px solid var(--accent); background: var(--accent-bg);
+  color: var(--accent); cursor: pointer; }
+button.primary { width: 100%; margin-top: .75rem; }
+.row { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .75rem; }
+.row button { flex: 1 1 8rem; }
+.error { color: var(--err); font-size: .9rem; margin-top: .25rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: .5rem 0; }
+.chip { padding: .2rem .55rem; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg); }
+.chip.new { border: 2px solid var(--accent); }
+ol.pairs { padding-left: 1.5rem; margin: .5rem 0 0; overflow-wrap: anywhere; }
+.target { font-weight: 600; color: var(--accent); }
+.cand { display: flex; flex-direction: column; gap: .5rem; margin-top: .5rem; }
+.cand button { text-align: left; display: flex; justify-content: space-between;
+  gap: .5rem; background: var(--bg); color: var(--text); border-color: var(--border); }
+.cand button.picked { border: 2px solid var(--accent); }
+.cand button.chosen { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
+.bar { height: 6px; background: var(--accent); border-radius: 3px; margin-top: .2rem; }
+.status { margin-top: .75rem; padding: .5rem .75rem; border-radius: 8px; background: var(--bg); }
+.status.ok { background: var(--ok-bg); color: var(--ok); }
+.status.miss { background: var(--err-bg); color: var(--err); }
+.stats { display: flex; gap: 1rem; flex-wrap: wrap; font-size: .9rem; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+<h1>Nächstes Token</h1>
+<p class="lead">Zwei Übungen zum Kern jedes GPT-Modells: Woher die Trainingslabels kommen und wie Text Token für Token entsteht.</p>
+
+<section id="labels">
+  <h2>1 · Labels aus dem Text selbst</h2>
+  <p class="hint">Beim Pretraining annotiert niemand. Jedes Präfix eines Satzes wird zur Eingabe, das folgende Wort zum Label (self-supervised).</p>
+  <label for="sentence">Satz</label>
+  <input id="sentence" value="die katze jagt die maus" autocomplete="off">
+  <label for="guess">Wie viele Trainingspaare stecken darin? Erst schätzen.</label>
+  <input id="guess" inputmode="numeric" enterkeyhint="done" placeholder="z. B. 3">
+  <div id="guess-error" class="error" role="alert"></div>
+  <button class="primary" id="reveal">Aufdecken</button>
+  <div id="pairs-out"></div>
+</section>
+
+<section id="gen">
+  <h2>2 · Autoregressiv generieren</h2>
+  <p class="hint">Ein Mini-Modell (Bigramme aus sechs Beispielsätzen) sagt das nächste Wort vorher. Tippe zuerst deinen Tipp an, dann deckt das Modell seine Wahrscheinlichkeiten auf. Das gewählte Wort wird an die Eingabe angehängt.</p>
+  <label for="mode">Auswahl des nächsten Tokens</label>
+  <select id="mode">
+    <option value="greedy">Greedy (wahrscheinlichstes Wort)</option>
+    <option value="sample">Sampling (Temperatur)</option>
+  </select>
+  <div id="temp-wrap" hidden>
+    <label for="temp">Temperatur: <span id="temp-val">1.0</span></label>
+    <input type="range" id="temp" min="0.2" max="2" step="0.1" value="1">
+  </div>
+  <label>Kontext (Eingabe)</label>
+  <div class="chips" id="context"></div>
+  <div id="cand" class="cand"></div>
+  <div id="gen-status" class="status" aria-live="polite"></div>
+  <div class="stats"><span id="passes">Durchläufe: 0</span><span id="score">Treffer: 0 / 0</span></div>
+  <div class="row">
+    <button id="next">Modell wählen lassen</button>
+    <button id="restart">Neu starten</button>
+  </div>
+  <p class="hint">Vereinfachung: Dieses Modell sieht nur das letzte Wort. Ein echtes LLM sieht über Self-Attention den ganzen Kontext. Das Prinzip bleibt gleich: ein Durchlauf pro Token, Ausgabe wird Eingabe.</p>
+</section>
+</main>
+
+<script>
+// Synthetic toy corpus; "." ends a sentence.
+const CORPUS = [
+  'der hund frisst den knochen .', 'die katze frisst den fisch .',
+  'der hund jagt die katze .', 'die katze jagt die maus .',
+  'der hund schläft .', 'die maus frisst den käse .'
+];
+const MAX_TOKENS = 10;
+
+function tokenize(text) {
+  return text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+// Bigram counts: counts[prev][next]
+const counts = {};
+CORPUS.forEach(s => {
+  const t = tokenize(s);
+  for (let i = 0; i < t.length - 1; i++) {
+    counts[t[i]] = counts[t[i]] || {};
+    counts[t[i]][t[i + 1]] = (counts[t[i]][t[i + 1]] || 0) + 1;
+  }
+});
+
+function distribution(prev, temperature) {
+  const c = counts[prev] || {};
+  const words = Object.keys(c);
+  const weights = words.map(w => Math.pow(c[w], 1 / temperature));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  return words.map((w, i) => ({ word: w, p: weights[i] / sum }))
+    .sort((a, b) => b.p - a.p || a.word.localeCompare(b.word));
+}
+
+const $ = id => document.getElementById(id);
+
+// --- Part 1: self-supervised pairs ---
+$('reveal').addEventListener('click', () => {
+  const tokens = tokenize($('sentence').value);
+  const guessField = $('guess');
+  const guess = Number(guessField.value);
+  $('guess-error').textContent = '';
+  guessField.classList.remove('invalid');
+  if (tokens.length < 2) {
+    $('guess-error').textContent = 'Gib einen Satz mit mindestens zwei Wörtern ein.';
+    return;
+  }
+  if (guessField.value.trim() === '' || !Number.isInteger(guess) || guess < 0) {
+    guessField.classList.add('invalid');
+    $('guess-error').textContent = 'Gib zuerst eine ganze Zahl als Schätzung ein.';
+    return;
+  }
+  const n = tokens.length - 1;
+  const verdict = guess === n
+    ? `✓ Richtig: ${n} Paare.`
+    : `✗ Es sind ${n} Paare – ein Satz mit k Wörtern liefert k − 1 Labels.`;
+  const items = [];
+  for (let i = 1; i < tokens.length; i++) {
+    items.push(`<li>${esc(tokens.slice(0, i).join(' '))} → <span class="target">${esc(tokens[i])}</span></li>`);
+  }
+  $('pairs-out').innerHTML =
+    `<div class="status ${guess === n ? 'ok' : 'miss'}">${verdict}</div><ol class="pairs">${items.join('')}</ol>`;
+});
+$('guess').addEventListener('input', () => {
+  $('guess').classList.remove('invalid');
+  $('guess-error').textContent = '';
+});
+
+function esc(s) {
+  return s.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+}
+
+// --- Part 2: autoregressive generation ---
+const START = ['der', 'die'];
+let context, picked, passes, hits, rounds, done;
+
+function restart() {
+  context = [START[Math.floor(Math.random() * START.length)]];
+  picked = null; passes = 0; hits = 0; rounds = 0; done = false;
+  render(null, '');
+}
+
+function temperature() {
+  return $('mode').value === 'sample' ? Number($('temp').value) : 1;
+}
+
+function render(chosen, statusText, statusClass) {
+  $('context').innerHTML = context.map((w, i) =>
+    `<span class="chip${chosen && i === context.length - 1 ? ' new' : ''}">${esc(w)}</span>`).join('');
+  const last = context[context.length - 1];
+  const dist = done ? [] : distribution(last, temperature());
+  const shown = chosen ? lastDist : dist;
+  $('cand').innerHTML = shown.map(d => {
+    const cls = [d.word === picked ? 'picked' : '', chosen && d.word === chosen ? 'chosen' : ''].join(' ');
+    const prob = chosen ? `<span>${Math.round(d.p * 100)} %</span>` : '<span>?</span>';
+    const bar = chosen ? `<div class="bar" style="width:${Math.round(d.p * 100)}%"></div>` : '';
+    return `<button data-word="${esc(d.word)}" class="${cls}" ${chosen ? 'disabled' : ''}>` +
+      `<span style="flex:1">${esc(d.word)}${d.word === picked ? ' (dein Tipp)' : ''}${bar}</span>${prob}</button>`;
+  }).join('');
+  $('cand').querySelectorAll('button[data-word]').forEach(b =>
+    b.addEventListener('click', () => { picked = b.dataset.word; render(null, `Dein Tipp: „${picked}“. Jetzt das Modell wählen lassen.`); }));
+  $('gen-status').textContent = statusText || (done ? '' : 'Tippe an, welches Wort du als nächstes erwartest.');
+  $('gen-status').className = 'status' + (statusClass ? ' ' + statusClass : '');
+  $('passes').textContent = `Durchläufe: ${passes}`;
+  $('score').textContent = `Treffer: ${hits} / ${rounds}`;
+  $('next').textContent = chosen && !done ? 'Nächstes Token' : 'Modell wählen lassen';
+  $('next').disabled = done;
+}
+
+let lastDist = [];
+let awaitingNext = false;
+
+function step() {
+  if (done) return;
+  if (awaitingNext) { awaitingNext = false; picked = null; render(null, ''); return; }
+  if (!picked) {
+    $('gen-status').textContent = 'Erst tippen: Wähle oben dein erwartetes Wort.';
+    $('gen-status').className = 'status miss';
+    return;
+  }
+  lastDist = distribution(context[context.length - 1], temperature());
+  let chosen;
+  if ($('mode').value === 'greedy') {
+    chosen = lastDist[0].word;
+  } else {
+    let r = Math.random(), acc = 0;
+    chosen = lastDist[lastDist.length - 1].word;
+    for (const d of lastDist) { acc += d.p; if (r < acc) { chosen = d.word; break; } }
+  }
+  passes++; rounds++;
+  const hit = chosen === picked;
+  if (hit) hits++;
+  context.push(chosen);
+  done = chosen === '.' || context.length >= MAX_TOKENS;
+  awaitingNext = !done;
+  const msg = (hit ? '✓ Getroffen' : `✗ Das Modell wählte „${chosen}“`) +
+    ` – es wird an die Eingabe angehängt.` + (done ? ' Satzende erreicht.' : '');
+  render(chosen, msg, hit ? 'ok' : 'miss');
+}
+
+$('next').addEventListener('click', step);
+$('restart').addEventListener('click', () => { awaitingNext = false; restart(); });
+$('mode').addEventListener('change', () => {
+  $('temp-wrap').hidden = $('mode').value !== 'sample';
+});
+$('temp').addEventListener('input', () => {
+  $('temp-val').textContent = Number($('temp').value).toFixed(1);
+});
+restart();
+</script>
+</body>
+</html>
