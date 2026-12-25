@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murmelbild</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; touch-action: manipulation;
+  background: #2b2622; color: #fff6e3; font: 500 1rem/1.3 ui-rounded, system-ui, sans-serif;
+}
+main { flex: 1; overflow: hidden; padding: 8px 8px 0; display: flex; align-items: center; justify-content: center; }
+canvas { max-width: 100%; max-height: 100%; border-radius: 6px; touch-action: none; }
+aside { display: grid; gap: 8px; width: 100%; max-width: 460px; margin: 0 auto; padding: 8px 8px 12px; }
+#hint { margin: 0; min-height: 2.6em; text-align: center; }
+.row { display: flex; gap: 8px; align-items: center; }
+#tuning[hidden] { display: none; }
+#level { flex: 1; min-width: 0; height: 44px; accent-color: #ffd34d; }
+button {
+  flex: 1; min-height: 46px; padding: 0; border: 0; border-radius: 24px;
+  background: #51473f; color: #fff6e3; font: inherit; font-weight: 700;
+}
+button:disabled { opacity: .45; }
+#photo { background: #ffd34d; color: #2b2622; }
+#more { background: #5fc3b4; color: #2b2622; }
+#tools button { border: 3px solid #fff6e3; }
+#tools [aria-pressed=true] { box-shadow: 0 0 0 2px #2b2622, 0 0 0 5px #ffd34d; }
+@media (orientation: landscape) {
+  body { flex-direction: row; }
+  aside { width: 360px; margin: auto 0; }
+}
+</style>
+</head>
+<body>
+<main><canvas width="720" role="img" aria-label="Blatt mit Strichen, über das Murmeln rollen"></canvas></main>
+<aside>
+  <p id="hint" role="status"></p>
+  <div class="row" id="tuning" hidden>weniger <input id="level" type="range" min="-3" max="3" aria-label="Wie viele Striche ich im Foto finde"> mehr Striche</div>
+  <div class="row" id="tools" role="group" aria-label="Womit du malst"></div>
+  <input id="file" type="file" accept="image/*" hidden>
+  <div class="row">
+    <button id="photo">Foto</button>
+    <button id="undo">Zurück</button>
+    <button id="clear">Leeren</button>
+    <button id="more">Murmeln</button>
+  </div>
+</aside>
+<script>
+// Marbles roll over the strokes of a drawing, found in a photo or painted with a finger.
+// Every stroke has its own note. Maps hold one value per pixel, row by row.
+const W = 720, R = 10; // width of the picture and radius of a marble, in pixels
+const $ = id => document.getElementById(id);
+const view = document.querySelector('canvas'), brush = view.getContext('2d');
+let H; // height of the sheet
+
+function makeCanvas(width, height, source) {
+  const canvas = Object.assign(document.createElement('canvas'), {width, height}), pen = canvas.getContext('2d');
+  pen.fillStyle = '#f6f1e4'; // paper, seen through transparent pictures
+  pen.fillRect(0, 0, width, height);
+  pen.imageSmoothingQuality = 'high';
+  if (source) pen.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+const pixels = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+
+// ---- Photo ----
+
+const around = w => [1, -1, w, -w, w + 1, w - 1, 1 - w, -1 - w];
+
+// Distance from each pixel to the nearest one that is set
+function distance(map, w = W, d = new Float32Array(map).map(set => set ? 0 : 1e4)) {
+  for (const s of [1, -1]) for (let n = w + 1; n < d.length; n++) {
+    const i = s > 0 ? n : d.length - 1 - n, up = i - s * w;
+    d[i] = Math.min(d[i], d[i - s] + 1, d[up] + 1, d[up - s] + 1.4, d[up + s] + 1.4);
+  }
+  return d;
+}
+
+// Lists of touching pixels with the same value, longest first. Without column 0 no list wraps around.
+function regions(map, w = W) {
+  const left = map.slice(), lists = [];
+  map.forEach((value, start) => {
+    if (!left[start] || !(start % w)) return;
+    const list = [start];
+    left[start] = 0;
+    for (const i of list) for (const step of around(w)) {
+      const j = i + step;
+      if (left[j] === value && j % w) { left[j] = 0; list.push(j); }
+    }
+    lists.push(list);
+  });
+  return lists.sort((a, b) => b.length - a.length);
+}
+
+// Math.min or Math.max of all values within r pixels in one direction
+function extreme(map, r, step, pick) {
+  while (r--) map = map.map((v, i, all) => pick(v, all[i - step] ?? v, all[i + step] ?? v));
+  return map;
+}
+
+// Takes printed lines out of the score: what is thin, straight and all over the sheet
+function removePrint(before) {
+  const score = before.slice(), H = score.length / W;
+  let print = 0;
+  for (const [n, m, along, across] of [[W, H, 1, W], [H, W, W, 1]]) {
+    const wide = extreme(extreme(score, 2, across, Math.min), 2, across, Math.max), thin = i => score[i] - wide[i];
+    // Visits the pixels of all lines with this slope, cut into blocks of 24 pixels
+    const walk = (slope, stride, visit) => {
+      for (let u = 0; u < n; u += stride) {
+        const shift = Math.round(slope * (u - n / 2));
+        for (let v = Math.max(0, -shift); v < Math.min(m, m - shift); v++) visit((v + shift) * across + u * along, v, (u / 24 | 0) * m + v);
+      }
+    };
+    // The right slope makes the sharpest profile
+    let sharpest = 0, slope = 0;
+    for (let t = -.25; t < .251; t += .01) {
+      const profile = new Float32Array(m);
+      walk(t, 6, (i, v) => { profile[v] += thin(i); });
+      const sharp = profile.reduce((sum, v, i) => sum + (v - (profile[i - 1] || 0)) ** 2, 0);
+      if (sharp > sharpest) [sharpest, slope] = [sharp, t];
+    }
+    // Darkness of each block. The median of three leaves out strokes along the line.
+    let line = new Float32Array(n / 24 * m);
+    walk(slope, 1, (i, v, block) => { line[block] += thin(i) / 24; });
+    line = extreme(line, 1, 1, Math.max);
+    line = line.map((v, i) => Float32Array.of(line[i - m] ?? v, v, line[i + m] ?? v).sort()[1]);
+    const strong = line.filter(v => v > .05).sort(), typical = strong[strong.length * .8 | 0] || 0;
+    if (!print && strong.length < .05 * line.length) continue;
+    print = Math.max(print, typical);
+    walk(slope, 1, (i, v, block) => { score[i] -= Math.min(thin(i), 1.1 * Math.min(typical, line[block])); });
+  }
+  // Dots are left where lines cross. A stroke goes on there, on both sides where a line was printed.
+  return !print ? score : score.map((v, i) => v < .05 ? 0 : Math.min(v, Math.max(...[5, 5 * W, 4 * W + 4, 4 * W - 4].map(step =>
+    (before[i] - v > .05 ? Math.min : Math.max)(score[i - step] || 0, score[i + step] || 0)))) / Math.max(1, .6 + 3 * print));
+}
+
+// level -3 to 3: fewer or more strokes. Returns nothing without a sheet of paper.
+function findStrokes(photo, level) {
+  const H = photo.height, w = W / 3, h = H / 3, small = makeCanvas(w, h, photo), toSmall = i => (i / W / 3 | 0) * w + (i % W / 3 | 0);
+  // Light grows over everything dark and thin, then dark grows back
+  const spread = (steps, modes = ['lighten', 'darken']) => {
+    const canvas = makeCanvas(w, h, small), pen = canvas.getContext('2d');
+    for (pen.globalCompositeOperation of modes) for (const s of steps) for (const [x, y] of [[s, 0], [-s, 0], [0, s], [0, -s]]) pen.drawImage(canvas, x, y);
+    return canvas;
+  };
+  const clean = makeCanvas(W, H, spread([1, 3, 6])), ink = pixels(photo), paper = pixels(clean);
+  const areas = pixels(spread([1, 2])), dark = pixels(spread([1], ['darken']));
+
+  // The sheet is the biggest area in the color of paper, lit or in the shade
+  const [r, g, b] = [0, 1, 2].map(c => areas.filter((_, i) => i % 4 === c).sort()[w * h * .7 | 0]), other = new Uint8Array(w * h).fill(1);
+  const sheet = regions(other.map((_, i) => areas[4 * i + 1] > .28 * g
+    && [0, 2].every(c => Math.abs(areas[4 * i + c] / areas[4 * i + 1] - [r, g, b][c] / g) < .16)), w)[0] || [];
+  if (sheet.length < .2 * w * h || g < 50 || r > 1.3 * g || b < .55 * g) return;
+  for (const i of sheet) other[i] = 0;
+  // What is not paper is table if it reaches a corner of the photo, else painted
+  for (const list of regions(other, w)) if ([1, w - 1, w * h - w + 1, w * h - 1].some(i => list.includes(i))) for (const i of list) other[i] = 2;
+  const fromTable = distance(other.map(v => v > 1), w), inset = i => Math.min(i % W, W - 1 - i % W, i / W | 0, H - 1 - (i / W | 0)) - 10;
+  const onSheet = i => inset(i) >= 0 && fromTable[toSmall(i)] > 3;
+
+  // The score says how much darker a pixel is than the bare sheet, as the mean of 3 x 3
+  const raw = new Float32Array(W * H);
+  ink.forEach((v, i) => { if (i % 4 < 3) raw[i >> 2] = Math.max(raw[i >> 2], 1 - (v + 8) / (paper[i] + 1)); });
+  // What gets darker by less than 2 % per pixel is shadow
+  const shadow = distance(0, W, raw.map(v => 50 * v));
+  const limit = .1 * 1.35 ** -level, score = removePrint(raw.map((v, i) => onSheet(i) ? around(W).reduce((sum, step) => sum + raw[i + step], v) / 9 - Math.max(0, shadow[i] - 3) / 50 : 0));
+  let mask = score.map((v, i) => v > limit || onSheet(i) && other[toSmall(i)]);
+  mask = distance(distance(mask).map(d => d > 5)).map(d => d > 5); // closes gaps of up to 10 pixels
+  // Sum of the bright ones of red 1, green 2 and blue 4, so 7 is gray
+  const colorOf = i => {
+    const rgb = [r, g, b].map((v, c) => dark[4 * toSmall(i) + c] / v), max = Math.max(...rgb), min = Math.min(...rgb);
+    return min >= .8 * max ? 7 : rgb.reduce((sum, v, c) => sum + (v > .7 * max + .3 * min) * 2 ** c, 0);
+  };
+  const inside = extreme(distance(mask.map((set, i) => !set && raw[i] <= limit)), 1, 8, Math.max);
+  for (const list of regions(mask)) {
+    const count = test => list.filter(test).length, most = value => list.reduce((max, i) => Math.max(max, value(i)), 0);
+    const strong = count(i => score[i] > 1.6 * limit || other[toSmall(i)]), edge = count(i => inset(i) < 8);
+    // Specks, folds, and what is gray and runs along the edge of the photo or is thick: table, fingers
+    if (list.length < 130 || strong < .06 * list.length || edge && count(i => colorOf(i) === 7) > .5 * list.length
+      && (edge > 8 * most(inset) || most(i => inside[i]) > 18)) for (const i of list) mask[i] = 0;
+  }
+
+  // One stroke for each connected piece of one color. Specks join the stroke next to them.
+  const owner = new Uint16Array(W * H), strokes = [0], colors = mask.map((set, i) => set && colorOf(i));
+  for (const list of regions(colors)) {
+    let number = 0;
+    if (list.length < 200) for (const i of list) for (const step of around(W)) number ||= owner[i + step];
+    number ||= strokes.push(colors[list[0]]) - 1;
+    for (const i of list) owner[i] = number;
+  }
+  return {owner, strokes, clean};
+}
+
+// ---- Sheet ----
+
+const TOOLS = [['Rot', '#d8343a', 1], ['Gelb', '#f0b90f', 3], ['Grün', '#2f9a4a', 2], ['Blau', '#2a5cc4', 4], ['Schwarz', '#3a3a40', 7], ['Radierer']];
+const fingers = new Map();
+let sheet, field, stale, tool, light, past = [], marbles = [], clock = 0, time = 0;
+
+// Every change makes a new sheet, so undo only brings back the one before
+function show(next) {
+  if (sheet && sheet !== next) past = [...past.slice(-9), sheet];
+  sheet = next;
+  stale = true;
+  light = [];
+  H = view.height = sheet.clean.height;
+  $('undo').disabled = !past.length;
+  $('level').value = sheet.level;
+}
+
+function blank() {
+  fingers.clear();
+  const clean = makeCanvas(W, 960);
+  show({clean, picture: clean, owner: new Uint16Array(W * 960), strokes: [0]});
+}
+
+// Starts a stroke with the current tool. Stroke 0 wipes.
+function begin(at) {
+  const strokes = [...sheet.strokes], number = tool[1] ? strokes.push(tool[2]) - 1 : 0;
+  show({...sheet, strokes, picture: makeCanvas(W, H, sheet.picture), owner: sheet.owner.slice(), photo: null});
+  return {at, number, color: tool[1]};
+}
+
+// Stamps dots from the end of the stroke to a new place
+function paint(stroke, to) {
+  const [x, y] = stroke.at, dx = to[0] - x, dy = to[1] - y, r = stroke.number ? 6 : 20;
+  const count = Math.ceil(Math.hypot(dx, dy) / 2) || 1, pen = sheet.picture.getContext('2d');
+  pen.fillStyle = stroke.color || pen.createPattern(sheet.clean, 'no-repeat');
+  for (let n = 0; n <= count; n++) {
+    const cx = Math.round(x + dx * n / count), cy = Math.round(y + dy * n / count);
+    pen.beginPath();
+    pen.arc(cx, cy, r, 0, 7);
+    pen.fill();
+    for (let v = -r; v <= r; v++) for (let u = -r; u <= r; u++) {
+      if (u * u + v * v <= r * r && cx + u >= 0 && cx + u < W) sheet.owner[(cy + v) * W + cx + u] = stroke.number;
+    }
+  }
+  stroke.at = to;
+  stale = true;
+}
+
+// ---- Marbles ----
+
+const drop = (x, y = -R) => marbles.push({x, y, vx: Math.random() * 20 - 10, vy: 0, hue: Math.random() * 360, low: y, until: time + 360});
+const rain = count => {
+  for (let i = 0; i < count; i++) setTimeout(drop, i * 350, W * (.15 + .7 * Math.random()));
+};
+
+// Distance to the nearest stroke, between the pixels too
+function gapAt(x, y) {
+  const i = (y | 0) * W + (x | 0), a = x % 1, mix = j => field[j] * (1 - a) + field[j + 1] * a;
+  return mix(i) * (1 - y % 1) + mix(i + W) * (y % 1);
+}
+
+// Moves a marble by 1/360 second
+function move(m) {
+  m.vy += (900 - m.vy) / 360;
+  m.x += m.vx / 360;
+  m.y += m.vy / 360;
+  if (m.x < R || m.x > W - R) {
+    m.x = m.x < R ? R : W - R;
+    m.vx *= -.5;
+  }
+  // The slope is measured over 16 pixels, or marbles would lie still on gentle ramps
+  const {x, y} = m, gap = y < 8 || y > H - 10 || time > m.until ? R : gapAt(x, y);
+  if (gap >= R) return;
+  const dx = gapAt(x + 8, y) - gapAt(x - 8, y), dy = gapAt(x, y + 8) - gapAt(x, y - 8), length = Math.hypot(dx, dy) || 1;
+  const nx = dx / length, ny = dy / length;
+  m.x += nx * (R - gap);
+  m.y += ny * (R - gap);
+  const speed = -m.vx * nx - m.vy * ny, push = speed > 60 ? 1.4 * speed : speed;
+  if (speed <= 0) return;
+  m.vx += push * nx;
+  m.vy += push * ny;
+
+  let number = 0;
+  for (let r = gap; !number && r < gap + 6; r++) number = sheet.owner[Math.round(y - ny * r) * W + Math.round(x - nx * r)];
+  if (!number || time - m.heard < 6 || number === m.last && speed < 90) return;
+  Object.assign(m, {last: number, heard: time});
+  light[number] = 1;
+  play(number, Math.min(1, .25 + speed / 500));
+}
+
+function step() {
+  time++; // 60 a second
+  light = light.map(value => value - .04);
+  for (const m of marbles) {
+    for (let i = 0; i < 6; i++) move(m);
+    // Not lower for 6 seconds? Then it is stuck and slips through.
+    if (m.y > m.low + (time > m.until ? 60 : 4)) Object.assign(m, {low: m.y, until: time + 360});
+  }
+  for (const a of marbles) for (const b of marbles) {
+    const dx = a.x - b.x, dy = a.y - b.y, push = R / Math.hypot(dx, dy) - .5;
+    if (push < 0 || push > 99) continue; // apart, or the same marble
+    a.x += dx * push;
+    a.y += dy * push;
+    a.vx += 60 * dx * push;
+    a.vy += 60 * dy * push;
+  }
+  marbles = marbles.filter(m => m.y < H + R).slice(-40);
+}
+
+function draw() {
+  const {picture, owner} = sheet;
+  brush.drawImage(picture, 0, 0);
+  // Strokes that were just hit glow
+  brush.fillStyle = '#ffa000';
+  for (let y = 1; y < H; y += 3) for (let x = 1; x < W; x += 3) {
+    const value = light[owner[y * W + x]];
+    if (value > 0) {
+      brush.globalAlpha = value;
+      brush.fillRect(x - 1, y - 1, 3, 3);
+    }
+  }
+  brush.globalAlpha = 1;
+  for (const {x, y, hue} of marbles) {
+    const glass = brush.fillStyle = brush.createRadialGradient(x - 3, y - 4, 0, x, y, R);
+    glass.addColorStop(0, '#fff');
+    glass.addColorStop(1, `hsl(${hue} 90% 35%)`);
+    brush.beginPath();
+    brush.arc(x, y, R, 0, 7);
+    brush.fill();
+  }
+}
+
+function frame(now) {
+  // Waits for the finger to go up. The slider goes with it, and that moves the sheet.
+  if (stale && !fingers.size) {
+    const {photo, owner, strokes} = sheet, count = strokes.length - 1;
+    field = distance(owner);
+    stale = false;
+    $('tuning').hidden = !photo;
+    say(photo ? `${count} ${count > 1 ? 'Striche klingen' : 'Strich klingt'}. Zu viel oder zu wenig? Schieb den Regler.`
+      : 'Male mit dem Finger eine Bahn. Oder male auf Papier und tippe auf Foto.');
+  }
+  for (clock = Math.max(clock, now - 50); clock < now; clock += 1000 / 60) step();
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// ---- Sound ----
+
+let audio;
+// Sound needs a touch first. 'playback' is heard on a muted iPhone, too.
+window.onpointerup = window.onkeydown = () => {
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  (audio ??= new AudioContext()).resume();
+};
+
+// The number of the stroke sets the note. Its color sets how long it rings and its overtone.
+function play(number, loudness) {
+  if (audio?.state !== 'running') return; // or all notes would come at once later
+  const rank = (number - 1) % 13, t = audio.currentTime;
+  const [decay, overtone] = [[1, 2.76], [.7, 6.1], [.45, 2], [.6, 3], [.8, 4], [.5, 5.4], [.22, 3.9]][sheet.strokes[number] - 1];
+  for (const [factor, volume] of [[1, .25], [overtone, .08]]) {
+    const tone = audio.createOscillator(), fade = audio.createGain();
+    tone.connect(fade).connect(audio.destination);
+    tone.frequency.value = factor * 196 * 2 ** ([0, 2, 4, 7, 9][rank % 5] / 12 + (rank / 5 | 0));
+    fade.gain.setValueAtTime(loudness * volume, t);
+    fade.gain.exponentialRampToValueAtTime(1e-4, t + decay);
+    tone.start(t);
+    tone.stop(t + decay);
+  }
+}
+
+// ---- Input ----
+
+const say = text => { $('hint').textContent = text; };
+const place = e => [e.offsetX * W / view.clientWidth, e.offsetY * H / view.clientHeight];
+// A tap drops a marble, a swipe paints
+view.onpointerdown = e => {
+  view.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, {at: place(e)});
+};
+view.onpointermove = e => {
+  const finger = fingers.get(e.pointerId), to = place(e), paints = finger?.number >= 0;
+  if (!finger || !paints && Math.hypot(to[0] - finger.at[0], to[1] - finger.at[1]) < 20) return;
+  if (!paints) Object.assign(finger, begin(finger.at));
+  paint(finger, to);
+};
+view.onpointerup = view.onpointercancel = e => {
+  const finger = fingers.get(e.pointerId);
+  fingers.delete(e.pointerId);
+  if (!finger || finger.number >= 0 || e.type !== 'pointerup') return;
+  if (tool[1]) drop(...finger.at);
+  else paint(begin(finger.at), finger.at);
+};
+
+for (const entry of TOOLS) {
+  const button = $('tools').appendChild(document.createElement('button'));
+  button.ariaLabel = entry[0];
+  button.textContent = entry[1] ? '' : '🧽';
+  button.style.background = entry[1];
+  button.onclick = () => {
+    tool = entry;
+    for (const other of $('tools').children) other.ariaPressed = other === button;
+  };
+}
+
+// Looks for strokes. Without any the old sheet stays.
+async function search(photo, level) {
+  say('Ich suche die Striche …');
+  await new Promise(done => setTimeout(done, 50)); // shows the hint first
+  const found = findStrokes(photo, level);
+  if (found?.strokes[1]) {
+    fingers.clear();
+    show({...found, picture: photo, photo, level});
+    return true;
+  }
+  say(found ? 'Ich sehe keine Striche auf dem Blatt. Male kräftiger oder geh näher heran.' : 'Ich sehe kein Blatt Papier. Fotografiere es groß und bei hellem Licht.');
+}
+
+const file = $('file');
+file.onchange = async () => {
+  const image = new Image();
+  try {
+    image.src = URL.createObjectURL(file.files[0]);
+    file.value = '';
+    await image.decode();
+    const photo = makeCanvas(W, 24 * Math.round(W / 24 * Math.min(1.8, image.height / image.width)), image);
+    if (!await search(photo, 0) && !await search(photo, 2)) return; // level 2 for a faint pencil
+    marbles = [];
+    rain(9);
+  } catch {
+    say('Dieses Bild kann ich nicht öffnen. Probier ein anderes Foto.');
+  }
+};
+$('photo').onclick = () => file.click();
+$('level').onchange = e => sheet.photo && search(sheet.photo, +e.target.value);
+$('undo').onclick = () => fingers.size || show(sheet = past.pop());
+$('clear').onclick = blank;
+$('more').onclick = () => rain(12);
+
+// An example to start
+blank();
+for (const [index, x, y, ...to] of [[0, 40, 90, 450, 210], [3, 680, 250, 250, 380], [1, 36, 390, 420, 520], [2, 685, 560, 270, 690], [4, 40, 700, 490, 830]]) {
+  tool = TOOLS[index];
+  paint(begin([x, y]), to);
+}
+$('tools').firstChild.click();
+requestAnimationFrame(frame);
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) rain(9);
+</script>
+</body>
+</html>
